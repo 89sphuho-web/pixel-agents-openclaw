@@ -1,0 +1,425 @@
+﻿<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ðŸ¦ž PhÃº Äá»‡ â€” Agent Office</title>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #1a1a2e; color: #eee; font-family: 'Press Start 2P', monospace; min-height: 100vh; }
+    #header { background: #16213e; border-bottom: 3px solid #e94560; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 100; }
+    #header h1 { font-size: 13px; color: #e94560; letter-spacing: 1px; text-shadow: 0 0 10px #e9456088; }
+    #status-wrap { display: flex; align-items: center; gap: 10px; font-size: 8px; color: #aaa; }
+    #status-dot { width: 10px; height: 10px; border-radius: 50%; background: #e94560; box-shadow: 0 0 6px #e94560; transition: all 0.4s; }
+    #status-dot.on { background: #0f0; box-shadow: 0 0 8px #0f08; }
+    #office-wrap { padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+    #office-canvas { border: 3px solid #0f3460; image-rendering: pixelated; cursor: pointer; display: block; max-width: 100%; }
+    #info-bar { font-size: 7px; color: #556; text-align: center; }
+    #log-panel { width: 100%; max-width: 800px; background: #0d1117; border: 2px solid #0f3460; padding: 12px; font-size: 7px; color: #4af; height: 100px; overflow-y: auto; font-family: 'Press Start 2P', monospace; }
+    #log-panel div { margin-bottom: 4px; opacity: 0.8; }
+    .lt { color: #556; }
+    /* Modal */
+    #modal-bg { display:none; position:fixed; inset:0; background:#000a; z-index:200; align-items:center; justify-content:center; }
+    #modal-bg.show { display:flex; }
+    #modal { background:#16213e; border:3px solid #e94560; padding:24px; max-width:480px; width:90%; position:relative; }
+    #modal h2 { font-size:11px; color:#e94560; margin-bottom:16px; }
+    #modal-body { font-size:8px; line-height:2.2; color:#ccc; }
+    .row { display:flex; gap:12px; border-bottom:1px solid #0f3460; padding:6px 0; }
+    .lbl { color:#e94560; min-width:90px; }
+    #modal-close { position:absolute; top:12px; right:14px; background:none; border:2px solid #e94560; color:#e94560; font-family:inherit; font-size:9px; padding:4px 8px; cursor:pointer; }
+    #modal-close:hover { background:#e94560; color:#fff; }
+    .b-run { background:#0a4a0a; color:#0f0; border:1px solid #0f0; padding:2px 6px; font-size:7px; }
+    .b-think { background:#4a3a00; color:#ff0; border:1px solid #ff0; padding:2px 6px; font-size:7px; }
+    .b-idle { background:#0a2a4a; color:#4af; border:1px solid #4af; padding:2px 6px; font-size:7px; }
+    .b-off { background:#2a1a1a; color:#888; border:1px solid #555; padding:2px 6px; font-size:7px; }
+  </style>
+</head>
+<body>
+<div id="header">
+  <h1>ðŸ¦ž PhÃº Äá»‡ â€” Agent Office</h1>
+  <div id="status-wrap"><div id="status-dot"></div><span id="status-text">offline</span></div>
+</div>
+<div id="office-wrap">
+  <canvas id="office-canvas" width="800" height="420"></canvas>
+  <div id="info-bar">Click vÃ o agent Ä‘á»ƒ xem chi tiáº¿t â€¢ Updates every 2s</div>
+  <div id="log-panel"></div>
+</div>
+<div id="modal-bg">
+  <div id="modal">
+    <h2 id="modal-title">Agent</h2>
+    <button id="modal-close">âœ•</button>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+// â”€â”€ CONFIG â”€â”€
+const GW_WS    = 'ws://localhost:19789';
+const GW_TOKEN = 'YOUR_GATEWAY_TOKEN_HERE';
+
+// â”€â”€ STATE â”€â”€
+var sessions  = [];
+var online    = false;
+var ws        = null;
+var tick      = 0;
+var selAgent  = -1;
+var reqId     = 0;
+var connId    = null;
+var pollTmr   = null;
+var retryTmr  = null;
+
+const C = document.getElementById('office-canvas');
+const X = C.getContext('2d');
+
+const PAL = [
+  { skin:'#f5c27a', shirt:'#e94560', pants:'#2a2a6a', hair:'#3a2010' },
+  { skin:'#f5c27a', shirt:'#0f9b8e', pants:'#1a3a2e', hair:'#1a1a1a' },
+  { skin:'#e8a87c', shirt:'#9b59b6', pants:'#2c3e50', hair:'#8b4513' },
+  { skin:'#fad5b0', shirt:'#e67e22', pants:'#2c3e50', hair:'#2c1810' },
+  { skin:'#c8a07a', shirt:'#3498db', pants:'#1a2a4a', hair:'#1c1c1c' },
+];
+
+// â”€â”€ LOG â”€â”€
+function log(m) {
+  var p = document.getElementById('log-panel');
+  var d = document.createElement('div');
+  var t = new Date().toLocaleTimeString('vi-VN',{hour12:false});
+  d.innerHTML = '<span class="lt">['+t+']</span> '+m;
+  p.appendChild(d);
+  if (p.children.length > 50) p.removeChild(p.firstChild);
+  p.scrollTop = p.scrollHeight;
+}
+
+// â”€â”€ STATUS UI â”€â”€
+function setStatus(on) {
+  online = on;
+  var dot = document.getElementById('status-dot');
+  var txt = document.getElementById('status-text');
+  dot.className = on ? 'on' : '';
+  txt.textContent = on ? 'connected' : 'offline';
+}
+
+// â”€â”€ AGENT STATE â”€â”€
+function agentState(s) {
+  if (!online) return 'offline';
+  var age = Date.now() - (s.updatedAt || 0);
+  if (age < 5000) return 'running';
+  if (age < 30000) return 'thinking';
+  return 'idle';
+}
+
+// â”€â”€ WS PROTOCOL â”€â”€
+function send(method, params) {
+  if (!ws || ws.readyState !== 1) return null;
+  var id = String(++reqId);
+  ws.send(JSON.stringify({ type:'req', id:id, method:method, params:params||{} }));
+  return id;
+}
+
+function startPoll() {
+  if (pollTmr) return;
+  send('sessions.list', {});
+  pollTmr = setInterval(function(){ if (online) send('sessions.list', {}); }, 2000);
+}
+
+function connect() {
+  if (ws) try { ws.close(); } catch(e){}
+  if (pollTmr) { clearInterval(pollTmr); pollTmr = null; }
+  connId = null;
+  log('Connecting...');
+
+  ws = new WebSocket(GW_WS);
+
+  ws.onopen = function() { log('WS open â€” waiting for challenge...'); };
+
+  ws.onmessage = function(e) {
+    var msg;
+    try { msg = JSON.parse(e.data); } catch(ex) { return; }
+
+    // Challenge
+    if (msg.type === 'event' && msg.event === 'connect.challenge') {
+      log('Authenticating...');
+      connId = send('connect', {
+        minProtocol: 3, maxProtocol: 3,
+        client: { id:'webchat-ui', displayName:'Phu De Agent Office', version:'2026.3.8', platform:'win32', mode:'ui' },
+        auth: { token: GW_TOKEN },
+        role: 'operator', scopes: ['operator.admin'],
+        caps: [], commands: []
+      });
+      return;
+    }
+
+    // Connect response
+    if (msg.type === 'res' && msg.id === connId) {
+      if (msg.ok !== false && !msg.error) {
+        setStatus(true);
+        log('âœ“ Connected! Loading sessions...');
+        startPoll();
+      } else {
+        log('Auth failed: ' + JSON.stringify(msg.error));
+      }
+      return;
+    }
+
+    // Sessions list response
+    if (msg.type === 'res' && msg.id !== connId) {
+      var r = msg.payload || msg.result;
+      if (r && Array.isArray(r.sessions)) {
+        sessions = r.sessions;
+        log('Sessions: ' + sessions.length + ' agent(s)');
+      }
+      return;
+    }
+
+    // Events
+    if (msg.type === 'event') {
+      if (msg.event === 'session.update' && msg.payload) {
+        var su = msg.payload;
+        var ix = -1;
+        for (var i = 0; i < sessions.length; i++) { if (sessions[i].key === su.key) { ix = i; break; } }
+        if (ix >= 0) sessions[ix] = su; else sessions.push(su);
+      }
+      if (msg.event === 'session.remove' && msg.payload) {
+        sessions = sessions.filter(function(s){ return s.key !== msg.payload.key; });
+      }
+    }
+  };
+
+  ws.onerror = function() { log('WS error'); };
+
+  ws.onclose = function() {
+    setStatus(false);
+    if (pollTmr) { clearInterval(pollTmr); pollTmr = null; }
+    log('Disconnected â€” retry in 3s');
+    clearTimeout(retryTmr);
+    retryTmr = setTimeout(connect, 3000);
+  };
+}
+
+// â”€â”€ DRAW: Floor â”€â”€
+function drawFloor(W, H) {
+  for (var ty = 0; ty < H; ty += 16) {
+    for (var tx = 0; tx < W; tx += 16) {
+      var c = ((tx/16)+(ty/16)) % 2;
+      X.fillStyle = c ? '#2e2218' : '#261d14';
+      X.fillRect(tx, ty, 16, 16);
+    }
+  }
+}
+
+// â”€â”€ DRAW: Desk â”€â”€
+function drawDesk(cx, cy) {
+  X.fillStyle='#7b5e3a'; X.fillRect(cx-36,cy,72,10);
+  X.fillStyle='#5a4228'; X.fillRect(cx-36,cy+10,72,6);
+  X.fillStyle='#4a3520'; X.fillRect(cx-30,cy+16,6,12); X.fillRect(cx+24,cy+16,6,12);
+  // Monitor
+  X.fillStyle='#1a1a2e'; X.fillRect(cx-14,cy-30,28,20);
+  X.fillStyle='#0f3460'; X.fillRect(cx-12,cy-28,24,16);
+  var lc = tick%60<30 ? '#e94560' : '#0f9b8e';
+  X.fillStyle=lc; X.fillRect(cx-10,cy-26,20,2);
+  X.fillStyle='#4af6'; X.fillRect(cx-10,cy-22,14,2); X.fillRect(cx-10,cy-18,18,2);
+  X.fillStyle='#333'; X.fillRect(cx-3,cy-10,6,4); X.fillRect(cx-6,cy-6,12,4);
+  // Keyboard
+  X.fillStyle='#333'; X.fillRect(cx-16,cy+2,22,5);
+  X.fillStyle='#555';
+  for (var k=cx-14;k<cx+4;k+=4) X.fillRect(k,cy+3,3,3);
+  // Mouse
+  X.fillStyle='#333'; X.fillRect(cx+10,cy+2,8,5);
+  // Coffee
+  X.fillStyle='#8b4513'; X.fillRect(cx+22,cy-6,8,8);
+  X.fillStyle='#fff8'; X.fillRect(cx+23,cy-5,6,3);
+  if (tick%20<10) { X.fillStyle='#ffffff44'; X.fillRect(cx+25,cy-9,1,3); X.fillRect(cx+27,cy-11,1,4); }
+}
+
+// â”€â”€ DRAW: Character â”€â”€
+function drawChar(cx, cy, pal, state, blink) {
+  var p = {};
+  for (var k in pal) p[k] = pal[k];
+
+  // Grayscale offline
+  if (state==='offline') {
+    for (var k in p) {
+      var v=parseInt(p[k].slice(1),16);
+      var g=Math.round(((v>>16)&0xff)*0.3+((v>>8)&0xff)*0.59+(v&0xff)*0.11);
+      var h=g.toString(16).padStart(2,'0');
+      p[k]='#'+h+h+h;
+    }
+  }
+
+  var ox = state==='thinking' ? Math.round(Math.sin(tick*0.08)*1.5) : 0;
+  var by = cy - 30;
+
+  // Chair
+  X.fillStyle=state==='offline'?'#333':'#3a3a5a';
+  X.fillRect(cx-8+ox,by+14,16,3);
+  X.fillRect(cx-8+ox,by+5,3,9); X.fillRect(cx+5+ox,by+5,3,9);
+  X.fillRect(cx-8+ox,by+5,16,3);
+
+  // Body
+  X.fillStyle=p.shirt; X.fillRect(cx-6+ox,by+5,12,9);
+
+  // Legs
+  X.fillStyle=p.pants;
+  X.fillRect(cx-6+ox,by+14,5,6); X.fillRect(cx+1+ox,by+14,5,6);
+  X.fillStyle='#2a2a2a';
+  X.fillRect(cx-7+ox,by+20,6,3); X.fillRect(cx+1+ox,by+20,6,3);
+
+  // Arms
+  var aL = state==='running'?(tick%10<5?8:10):8;
+  var aR = state==='running'?(tick%10<5?10:8):8;
+  X.fillStyle=p.skin;
+  X.fillRect(cx-10+ox,by+aL,4,8); X.fillRect(cx+6+ox,by+aR,4,8);
+
+  // Head
+  X.fillStyle=p.skin; X.fillRect(cx-5+ox,by-7,10,10);
+  X.fillStyle=p.hair;
+  X.fillRect(cx-5+ox,by-7,10,3); X.fillRect(cx-5+ox,by-4,2,2); X.fillRect(cx+3+ox,by-4,2,2);
+
+  // Eyes
+  if (!blink) {
+    X.fillStyle='#1a1a1a'; X.fillRect(cx-3+ox,by-3,2,2); X.fillRect(cx+1+ox,by-3,2,2);
+    X.fillStyle='#fff'; X.fillRect(cx-3+ox,by-3,1,1); X.fillRect(cx+1+ox,by-3,1,1);
+  } else {
+    X.fillStyle='#1a1a1a'; X.fillRect(cx-3+ox,by-2,2,1); X.fillRect(cx+1+ox,by-2,2,1);
+  }
+
+  // Mouth
+  X.fillStyle='#c0605a';
+  if (state==='running') X.fillRect(cx-1+ox,by+1,2,2);
+  else X.fillRect(cx-2+ox,by+1,4,1);
+
+  // Speech bubble (thinking)
+  if (state==='thinking') {
+    var bx=cx+8+ox, bb=by-20;
+    X.fillStyle='#ffffffee'; X.fillRect(bx,bb,28,14);
+    X.fillStyle='#1a1a2e'; X.fillRect(bx+1,bb+1,26,12);
+    X.fillStyle='#ffffffee'; X.fillRect(bx-4,bb+8,4,2); X.fillRect(bx-6,bb+10,2,2);
+    var dp=Math.floor(tick/15)%3;
+    for (var d=0;d<=2;d++) {
+      X.fillStyle=d<=dp?'#e94560':'#555';
+      X.fillRect(bx+5+d*8,bb+4,5,5);
+    }
+  }
+
+  // Running particles
+  if (state==='running' && tick%6<3) {
+    X.fillStyle='#e9456099';
+    X.fillRect(cx-8+ox+Math.floor(Math.random()*12),by+11,2,2);
+  }
+}
+
+// â”€â”€ DRAW: Labels â”€â”€
+function drawState(cx, cy, state) {
+  var t = {running:'â–¶ RUNNING',thinking:'â€¦ THINKING',idle:'â¸ IDLE',offline:'âœ• OFFLINE'};
+  var c = {running:'#0f0',thinking:'#ff0',idle:'#4af',offline:'#888'};
+  X.font='5px "Press Start 2P"'; X.textAlign='center';
+  X.fillStyle=(c[state]||'#888')+'88';
+  X.fillText(t[state]||'IDLE', cx, cy);
+}
+
+function drawName(cx, cy, name, model) {
+  X.font='6px "Press Start 2P"'; X.textAlign='center';
+  X.fillStyle='#fff';
+  var sn = name.length>16 ? name.slice(0,14)+'â€¦' : name;
+  X.fillText(sn, cx, cy);
+  X.font='5px "Press Start 2P"'; X.fillStyle='#e94560';
+  var sm = model ? model.replace('claudible/','').replace('claude-','') : '?';
+  X.fillText(sm, cx, cy+11);
+}
+
+// â”€â”€ LAYOUT â”€â”€
+function agentPos(i, total, W, H) {
+  var cw=180, ch=160, pad=20;
+  var cols = Math.min(total, Math.max(1, Math.floor(W/cw)));
+  var col = i % cols, row = Math.floor(i/cols);
+  var sx = (W - Math.min(total,cols)*cw)/2;
+  return { cx: sx + col*cw + cw/2, cy: pad + row*ch + 120 };
+}
+
+// â”€â”€ HIT TEST â”€â”€
+function hitTest(mx, my) {
+  for (var i=0; i<sessions.length; i++) {
+    var p = agentPos(i, sessions.length, C.width, C.height);
+    if (Math.abs(mx-p.cx)<70 && Math.abs(my-p.cy)<80) return i;
+  }
+  return -1;
+}
+
+// â”€â”€ RENDER LOOP â”€â”€
+function render() {
+  tick++;
+  var W=C.width, H=C.height;
+  X.clearRect(0,0,W,H);
+  drawFloor(W,H);
+
+  if (sessions.length === 0) {
+    X.fillStyle='#e94560'; X.font='8px "Press Start 2P"'; X.textAlign='center';
+    X.fillText('Waiting for agents...', W/2, H/2-20);
+    X.fillStyle='#556'; X.font='6px "Press Start 2P"';
+    X.fillText(online?'No sessions active':'Gateway offline', W/2, H/2+10);
+    X.fillStyle='#e94560';
+    for (var d=0;d<3;d++) { X.globalAlpha=((tick+d*20)%60<30)?1:0.2; X.fillRect(W/2-18+d*16,H/2+30,10,10); }
+    X.globalAlpha=1;
+  } else {
+    var n = sessions.length;
+    for (var i=0; i<n; i++) {
+      var s = sessions[i];
+      var pos = agentPos(i, n, W, H);
+      var pal = PAL[i % PAL.length];
+      var st = agentState(s);
+      var blink = tick%180>170;
+
+      // Card bg
+      X.fillStyle='#ffffff08'; X.fillRect(pos.cx-68,pos.cy-80,136,130);
+      var bc = st==='running'?'#e9456066':st==='thinking'?'#ffff0033':st==='idle'?'#4af3':'#33333366';
+      X.strokeStyle=bc; X.lineWidth=1; X.strokeRect(pos.cx-68,pos.cy-80,136,130);
+
+      drawDesk(pos.cx, pos.cy+10);
+      drawChar(pos.cx, pos.cy-12, pal, st, blink);
+      drawState(pos.cx, pos.cy+34, st);
+
+      var name = (s.displayName||s.key||'Agent').replace(/[\u{1F300}-\u{1FAFF}]/gu,'').trim();
+      drawName(pos.cx, pos.cy+48, name, s.model||'');
+
+      if (selAgent === i) { X.strokeStyle='#e94560'; X.lineWidth=2; X.strokeRect(pos.cx-70,pos.cy-82,140,134); }
+    }
+  }
+
+  requestAnimationFrame(render);
+}
+
+// â”€â”€ MODAL â”€â”€
+function openModal(i) {
+  if (i<0||i>=sessions.length) return;
+  selAgent=i;
+  var s=sessions[i], st=agentState(s);
+  var age=Date.now()-(s.updatedAt||0);
+  var as=age<60000?Math.round(age/1000)+'s ago':Math.round(age/60000)+'m ago';
+  document.getElementById('modal-title').textContent=(s.displayName||s.key||'Agent').slice(0,30);
+  var bc={running:'b-run',thinking:'b-think',idle:'b-idle',offline:'b-off'};
+  document.getElementById('modal-body').innerHTML=
+    '<div class="row"><span class="lbl">KEY</span><span>'+(s.key||'â€”')+'</span></div>'+
+    '<div class="row"><span class="lbl">MODEL</span><span>'+(s.model||'â€”')+'</span></div>'+
+    '<div class="row"><span class="lbl">STATE</span><span class="'+(bc[st]||'b-idle')+'">'+st.toUpperCase()+'</span></div>'+
+    '<div class="row"><span class="lbl">UPDATED</span><span>'+as+'</span></div>';
+  document.getElementById('modal-bg').classList.add('show');
+}
+
+document.getElementById('modal-close').onclick=function(){ document.getElementById('modal-bg').classList.remove('show'); selAgent=-1; };
+document.getElementById('modal-bg').onclick=function(e){ if(e.target===this){ this.classList.remove('show'); selAgent=-1; }};
+C.onclick=function(e){
+  var r=C.getBoundingClientRect();
+  var mx=(e.clientX-r.left)*(C.width/r.width);
+  var my=(e.clientY-r.top)*(C.height/r.height);
+  var i=hitTest(mx,my);
+  if(i>=0) openModal(i);
+};
+
+// â”€â”€ START â”€â”€
+connect();
+render();
+log('ðŸ¦ž PhÃº Äá»‡ Agent Office loaded');
+</script>
+</body>
+</html>
